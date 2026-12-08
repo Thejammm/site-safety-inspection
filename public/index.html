@@ -8838,6 +8838,7 @@ function addPageFooter(doc, pageNum, totalPages) {
   .cap-st.o[data-on="1"]{background:#0284c7;border-color:#0284c7}
   .cap-st.x[data-on="1"]{background:#64748b;border-color:#64748b}
   .cap-note{width:100%;padding:9px;border:1px solid #c9d2da;border-radius:8px;font-size:14px;box-sizing:border-box;margin-bottom:8px}
+  .cap-item.cap-drop{outline:3px dashed #4BBFD6;outline-offset:2px;background:#E8F7FA}
   .cap-photos{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   .cap-photos img{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #cbd5e1}
   .cap-ph{position:relative}
@@ -9161,10 +9162,9 @@ function addPageFooter(doc, pageNum, totalPages) {
       // row in the report takes it out (inc:false); answering it again brings it back.
       var cam = node.querySelector('.cap-cam');
       var file = node.querySelector('input[type="file"]');
-      cam.onclick = function(){ file.click(); };
-      file.onchange = async function(){
-        var f = file.files && file.files[0]; if(!f) return;
-        cam.disabled = true; cam.textContent = '⏳';
+      // One photo file onto this item: shrink, store, link, thumbnail. Used by the
+      // camera button and by images dropped on the item (laptop).
+      async function addPhotoFile(f){
         try {
           var dataUrl = await fileToDataUrl(f);   // existing 1600px/0.82 downscale
           var id = 'img-cap-' + Date.now() + '-' + Math.random().toString(36).substr(2,9);
@@ -9176,8 +9176,29 @@ function addPageFooter(doc, pageNum, totalPages) {
         } catch(e){
           window.AHS_SAVE_STATUS.fail('photos', 'a photo could not be stored', e);
         }
+      }
+      cam.onclick = function(){ file.click(); };
+      file.onchange = async function(){
+        var f = file.files && file.files[0]; if(!f) return;
+        cam.disabled = true; cam.textContent = '⏳';
+        await addPhotoFile(f);
         cam.disabled = false; cam.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#64748b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>'; file.value = '';
       };
+      // Laptop: drag image files from a folder and drop them on the item. Each
+      // one goes through addPhotoFile, the same as the camera button.
+      var camIdle = cam.innerHTML, dropBusy = 0, dragDepth = 0;
+      node.addEventListener('dragenter', function(e){ if(!_dragHasFiles(e)) return; e.preventDefault(); dragDepth++; node.classList.add('cap-drop'); });
+      node.addEventListener('dragover', function(e){ if(!_dragHasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+      node.addEventListener('dragleave', function(e){ if(!_dragHasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if(!dragDepth) node.classList.remove('cap-drop'); });
+      node.addEventListener('drop', async function(e){
+        if(!_dragHasFiles(e)) return;
+        e.preventDefault(); dragDepth = 0; node.classList.remove('cap-drop');
+        var files = Array.prototype.filter.call(e.dataTransfer.files || [], function(f){ return /^image\//.test(f.type); });
+        if(!files.length) return;
+        dropBusy++; cam.disabled = true; cam.textContent = '⏳';
+        for(var i = 0; i < files.length; i++){ await addPhotoFile(files[i]); }
+        if(!--dropBusy){ cam.disabled = false; cam.innerHTML = camIdle; }
+      });
       // existing photos
       var it = (S.sections[key] && S.sections[key].items[pid]);
       if(it) (it.photos||[]).forEach(function(id){
@@ -9185,6 +9206,14 @@ function addPageFooter(doc, pageNum, totalPages) {
       });
     });
   }
+
+  // True when the thing being dragged is one or more files from the computer.
+  function _dragHasFiles(e){ var t = e.dataTransfer && e.dataTransfer.types; return !!t && Array.prototype.indexOf.call(t, 'Files') !== -1; }
+  // A file dropped anywhere that does not take it would make the browser leave
+  // the app and open the file instead. Stop that; a missed drop does nothing.
+  ['dragover','drop'].forEach(function(ev){
+    window.addEventListener(ev, function(e){ if(_dragHasFiles(e) && !e.defaultPrevented){ e.preventDefault(); if(ev === 'dragover') e.dataTransfer.dropEffect = 'none'; } });
+  });
 
   function addThumb(node, key, pid, id, dataUrl){
     var wrap = document.createElement('span');

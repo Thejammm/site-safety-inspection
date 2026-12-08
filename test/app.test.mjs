@@ -1419,3 +1419,63 @@ test('no pop-up has a bare click-to-close backdrop', () => {
   const bare = SRC.split(/\r?\n/).filter(l => /(?:event|ev|e)\.target\s*===?\s*(?:this|ov|m|fm|modal|overlay|bg|el|box)\b/.test(l) && !/_downSelf/.test(l) && /close|hide|remove\(\)|display/i.test(l));
   assert.deepEqual(bare, []);
 });
+
+test('images dragged from a folder and dropped on a criteria item attach to that item, and a missed drop does not leave the app', { skip: !CHROME && 'Chrome not found' }, async () => {
+  // 2026-12-08: writing up on the laptop. A drop goes through the same routine
+  // as the camera button; a file that is not an image is ignored; a drop that
+  // misses every item must not make the browser open the file over the app.
+  const { browser, page, errs } = await boot();
+  const pause = ms => new Promise(r => setTimeout(r, ms));
+  let r;
+  try {
+    await page.evaluate(() => {
+      document.getElementById('capOpen').click();
+      const back = document.getElementById('capBack');
+      if (back.style.display !== 'none') back.click();
+    });
+    await page.click('#capOverlay .cap-mode button[data-mode="C"]');
+    await page.click('#capOverlay .cap-tile[data-key="C47"]');
+    r = await page.evaluate(async () => {
+      const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], 'one.png', { type: 'image/png' }));
+      dt.items.add(new File(['not a picture'], 'notes.txt', { type: 'text/plain' }));
+      dt.items.add(new File([bytes], 'two.png', { type: 'image/png' }));
+      const fire = (el, type) => { const e = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }); el.dispatchEvent(e); return e.defaultPrevented; };
+      const node = document.querySelector('.cap-item[data-pid="c47_1"]');
+      const other = document.querySelector('.cap-item[data-pid="c47_2"]');
+      fire(node, 'dragenter');
+      const lit = node.classList.contains('cap-drop');
+      const over = fire(node, 'dragover');
+      const dropped = fire(node, 'drop');
+      const missed = [fire(document.body, 'dragover'), fire(document.body, 'drop')];
+      await new Promise(res => setTimeout(res, 2500));
+      const cap = window.AHS_CAPTURE.serialize();
+      const photos = n => ((((cap.sections.C47 || {}).items || {})[n] || {}).photos || []);
+      const cam = node.querySelector('.cap-cam');
+      return {
+        lit, over, dropped, missed,
+        stillLit: node.classList.contains('cap-drop'),
+        ids: photos('c47_1'), otherIds: photos('c47_2').length,
+        thumbs: node.querySelectorAll('.cap-ph img').length, otherThumbs: other.querySelectorAll('.cap-ph img').length,
+        camBack: !cam.disabled && !!cam.querySelector('svg'),
+        stored: (await Promise.all(photos('c47_1').map(id => window.AHS_PHOTOS.get(id)))).map(d => /^data:image\//.test(d || '')),
+        draft: (localStorage.getItem(window.AHS_DRAFT.key || window.AHS_DRAFT.KEY) || '').includes('data:image/'),
+      };
+    });
+    await pause(300);
+  } finally {
+    await browser.close();
+  }
+  assert.equal(r.lit, true, 'the item is not outlined while a file is held over it');
+  assert.deepEqual([r.over, r.dropped], [true, true], 'the item does not accept the drop');
+  assert.equal(r.stillLit, false, 'the outline stayed on after the drop');
+  assert.equal(r.ids.length, 2, 'two images were dropped with a text file: exactly the two images should attach');
+  assert.equal(new Set(r.ids).size, 2, 'the two dropped images share an id');
+  assert.deepEqual(r.stored, [true, true], 'a dropped image is not in the photo store');
+  assert.deepEqual([r.thumbs, r.otherThumbs, r.otherIds], [2, 0, 0], 'the photos went on the wrong item, or have no thumbnail');
+  assert.equal(r.camBack, true, 'the camera button did not come back after the drop');
+  assert.equal(r.draft, false, 'image data reached the draft');
+  assert.deepEqual(r.missed, [true, true], 'a file dropped off an item would open in the browser over the app');
+  assert.deepEqual(errs, []);
+});
